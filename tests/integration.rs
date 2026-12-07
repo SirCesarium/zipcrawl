@@ -70,6 +70,24 @@ fn manager_exposes_its_path() {
 }
 
 #[test]
+fn version_flag_prints_version() {
+    for flag in ["-V", "--version"] {
+        let (ok, stdout, stderr) = exec(&[flag]);
+
+        assert!(ok, "{flag} failed: {stderr}");
+        assert!(stdout.contains("zipcrawl"), "{flag} output: {stdout}");
+        assert!(
+            stdout.contains(env!("CARGO_PKG_VERSION")),
+            "{flag} output: {stdout}"
+        );
+        assert!(
+            !stdout.contains("Usage:"),
+            "{flag} printed help instead of the version: {stdout}"
+        );
+    }
+}
+
+#[test]
 fn tree_shows_structure() {
     let (_dir, zip) = make_zip_file(&[("dir/file.txt", "hello")]);
     let (ok, stdout, _) = exec_zip(&zip, &["tree"]);

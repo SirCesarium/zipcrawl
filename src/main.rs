@@ -38,6 +38,12 @@ fn main() -> Result<()> {
     CompleteEnv::with_factory(commands::Cli::command).complete();
 
     let all_args: Vec<String> = args().collect();
+
+    if all_args.iter().any(|arg| arg == "-V" || arg == "--version") {
+        print!("{}", Cli::command().render_version());
+        return Ok(());
+    }
+
     let subcommands = [
         "tree",
         "t",
