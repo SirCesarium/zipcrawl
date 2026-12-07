@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use zip::ZipWriter;
+use zipcrawl::{ZipEntry, ZipManager};
 
 const BIN: &str = env!("CARGO_BIN_EXE_zipcrawl");
 
@@ -46,6 +47,26 @@ fn exec_zip(zip_path: &Path, args: &[&str]) -> (bool, String, String) {
     let mut all_args = vec![zip_path.to_str().unwrap()];
     all_args.extend_from_slice(args);
     exec(&all_args)
+}
+
+#[test]
+fn zip_entry_is_constructible_from_another_crate() {
+    let entry = ZipEntry::new("dir/file.txt", false, 12, 42);
+
+    assert_eq!(entry.name, "dir/file.txt");
+    assert!(!entry.is_dir);
+    assert_eq!(entry.size, 12);
+    assert_eq!(entry.crc, 42);
+    assert_eq!(entry, ZipEntry::new("dir/file.txt", false, 12, 42));
+    assert!(format!("{entry:?}").contains("dir/file.txt"));
+}
+
+#[test]
+fn manager_exposes_its_path() {
+    let (_dir, zip) = make_zip_file(&[("a.txt", "aaa")]);
+    let manager = ZipManager::new(&zip).unwrap();
+
+    assert_eq!(manager.path_name(), zip.to_string_lossy());
 }
 
 #[test]
