@@ -272,6 +272,21 @@ fn execute_passes_version_flag_to_command() {
 }
 
 #[test]
+fn execute_ignores_broken_pipe_when_child_stops_reading() {
+    let mut state = 0x1234_5678_u32;
+    let data: String = (0..256 * 1024)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            char::from(b'!' + (state % 94) as u8)
+        })
+        .collect();
+    let (_dir, zip) = make_zip_file(&[("data.txt", data.as_str())]);
+    let (ok, _stdout, stderr) = exec_zip(&zip, &["x", "data.txt", "true"]);
+
+    assert!(ok, "stderr: {stderr}");
+}
+
+#[test]
 fn invalid_zip_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bad.zip");

@@ -49,10 +49,17 @@ pub fn handle(
                 })?;
 
             if let Some(mut stdin) = child.stdin.take() {
-                io::copy(reader, &mut stdin).map_err(|e| ZipCrawlError::ExecutionError {
-                    cmd: command.to_string(),
-                    source: e,
-                })?;
+                match io::copy(reader, &mut stdin) {
+                    Ok(_) => {}
+                    // The child may exit without reading all of stdin.
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
+                    Err(e) => {
+                        return Err(ZipCrawlError::ExecutionError {
+                            cmd: command.to_string(),
+                            source: e,
+                        });
+                    }
+                }
             }
 
             let status = child.wait().map_err(|e| ZipCrawlError::ExecutionError {
