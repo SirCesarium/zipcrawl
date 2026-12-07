@@ -1,7 +1,8 @@
 [package]
 name = "zipcrawl"
-version = "4.0.3"
+version = "5.0.0"
 edition = "2024"
+rust-version = "1.100"
 authors = ["SirCesarium"]
 description = "Ergonomic API/Cli for ZIP archives"
 license = "MIT"
@@ -30,9 +31,11 @@ serde_json = { version = "1", optional = true }
 toml = { version = "1.1", optional = true }
 
 [features]
-default = ["nerdfonts", "cli", "exec"]
+default = ["cli"]
 nerdfonts = []
 cli = [
+    "nerdfonts",
+    "exec",
     "dep:clap",
     "dep:clap_complete",
     "dep:colored",
@@ -63,6 +66,14 @@ full-zip = [
 name = "zipcrawl"
 path = "src/main.rs"
 required-features = ["cli"]
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+required-features = ["cli"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [dev-dependencies]
 tempfile = "3.27.0"

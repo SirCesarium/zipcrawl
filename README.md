@@ -126,12 +126,12 @@ Cargo features:
 
 | Feature | Default | Adds |
 |---------|---------|------|
-| `cli` | yes | The `zipcrawl` binary |
-| `nerdfonts` | yes | File-type icons in CLI output |
-| `exec` | yes | The `x` command |
+| `cli` | yes | The `zipcrawl` binary, plus `nerdfonts`, `exec`, and `full-zip` |
+| `nerdfonts` | yes, via `cli` | File-type icons in CLI output |
+| `exec` | yes, via `cli` | The `x` command |
 | `compress` | no | `ZipCompressor` |
 | `serde` | no | JSON and TOML helpers |
-| `full-zip` | no, enabled by `cli` | bzip2, deflate64, lzma, ppmd, xz, zstd, and AES |
+| `full-zip` | yes, via `cli` | bzip2, deflate64, lzma, ppmd, xz, zstd, and AES |
 
 ## Install
 
@@ -170,7 +170,7 @@ The script downloads the prebuilt binary for your platform, installs it to `~/.l
 cargo install zipcrawl
 ```
 
-Default features include NerdFont icons and the `x` command.
+Default features enable the CLI with NerdFont icons, the `x` command, and every compression method `zip` supports.
 
 ## Completions
 
@@ -195,7 +195,7 @@ Add the crate without the CLI dependencies:
 
 ```toml
 [dependencies]
-zipcrawl = { version = "4", default-features = false }
+zipcrawl = { version = "5", default-features = false }
 ```
 
 Open an archive from a file and stream an entry:
@@ -225,7 +225,7 @@ fn main() -> Result<(), ZipCrawlError> {
 }
 ```
 
-`ZipManager` opens a file with `new` or buffers any `Read` source with `from_reader`. Opening an entry rejects `..` paths and entries that exceed the expansion limits. `stream_file` gives you a `Read` handle instead of loading the entry into memory, `read_to_string` loads one entry into a `String`, and `extract_prefix` writes a subtree to disk.
+`ZipManager` opens a file with `new` or buffers any `Read` source with `from_reader`. Opening an entry rejects `..` paths and entries that exceed the expansion limits. `stream_file` gives you an `EntryReader` instead of loading the entry into memory; it implements `Read` and exposes the entry name, size, and CRC. `read_to_string` loads one entry into a `String`, and `extract_prefix` writes a subtree to disk.
 
 With the `compress` feature, `ZipCompressor` writes to a temporary file and renames it on `finish`. With `serde`, `read_and_deserialize` and `serialize_and_add` handle JSON and TOML.
 
