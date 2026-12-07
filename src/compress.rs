@@ -1,9 +1,13 @@
+//! Safe ZIP creation with configurable compression methods.
+//!
+//! [`ZipCompressor`] writes through a temporary file and atomically renames it
+//! on [`ZipCompressor::finish`]. Public types never expose the `zip` crate.
 use crate::errors::ZipCrawlError;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::id as process_id;
-use zip::CompressionMethod;
+use zip::CompressionMethod as ZipCompressionMethod;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -21,8 +25,57 @@ use std::os::unix::fs::PermissionsExt;
 
 const DEFAULT_BUF_SIZE: usize = 128 * 1024;
 
+/// Compression method used when writing entries.
+///
+/// The variant may be selected even when the corresponding Cargo feature is
+/// disabled; writing then fails because the method is not supported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum CompressionMethod {
+    /// Store the file without compression.
+    Stored,
+    /// Compress with Deflate.
+    #[default]
+    Deflated,
+    /// Use Deflate64. The underlying implementation only supports decoding.
+    Deflate64,
+    /// Compress with Bzip2.
+    Bzip2,
+    /// Encrypt with AES. The actual compression method comes from the entry.
+    Aes,
+    /// Compress with Zstandard.
+    Zstd,
+    /// Compress with LZMA.
+    Lzma,
+    /// Compress with XZ.
+    Xz,
+    /// Compress with PPMd.
+    Ppmd,
+}
+
+impl CompressionMethod {
+    fn to_zip(self) -> ZipCompressionMethod {
+        match self {
+            Self::Stored => ZipCompressionMethod::STORE,
+            Self::Deflated => ZipCompressionMethod::DEFLATE,
+            Self::Deflate64 => ZipCompressionMethod::DEFLATE64,
+            Self::Bzip2 => ZipCompressionMethod::BZIP2,
+            Self::Aes => ZipCompressionMethod::AES,
+            Self::Zstd => ZipCompressionMethod::ZSTD,
+            Self::Lzma => ZipCompressionMethod::LZMA,
+            Self::Xz => ZipCompressionMethod::XZ,
+            Self::Ppmd => ZipCompressionMethod::PPMD,
+        }
+    }
+}
+
 /// Options for [`ZipCompressor`].
+///
+/// The type is `#[non_exhaustive]`: start from [`CompressOptions::default`] or
+/// [`CompressOptions::new`] and configure it with the `with_*` methods. Fields
+/// stay public for reading and mutation.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CompressOptions {
     /// Compression level. Pass `None` for crate default. Range depends on method:
     /// Deflated: 0-9 (default 6), Bzip2: 0-9 (default 6), Zstd: -7-22 (default 3).
@@ -33,6 +86,37 @@ pub struct CompressOptions {
     pub overwrite: bool,
     /// Compression method (default: Deflated).
     pub method: CompressionMethod,
+}
+
+impl CompressOptions {
+    /// Creates options with default values.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the compression level.
+    pub fn with_level(mut self, level: Option<i64>) -> Self {
+        self.level = level;
+        self
+    }
+
+    /// Sets the maximum uncompressed size per file.
+    pub fn with_max_file_size(mut self, max_file_size: u64) -> Self {
+        self.max_file_size = max_file_size;
+        self
+    }
+
+    /// Sets whether an existing output file may be overwritten.
+    pub fn with_overwrite(mut self, overwrite: bool) -> Self {
+        self.overwrite = overwrite;
+        self
+    }
+
+    /// Sets the compression method.
+    pub fn with_method(mut self, method: CompressionMethod) -> Self {
+        self.method = method;
+        self
+    }
 }
 
 impl Default for CompressOptions {
@@ -142,7 +226,9 @@ impl ZipCompressor {
         let perm = None;
         let options = make_options(&self.options, perm);
         let writer = self.writer()?;
-        writer.start_file(arc_name, options)?;
+        writer
+            .start_file(arc_name, options)
+            .map_err(ZipCrawlError::from_zip)?;
 
         let mut reader = BufReader::with_capacity(DEFAULT_BUF_SIZE, file);
         let count = io::copy(&mut reader, writer).map_err(|e| ZipCrawlError::IoError {
@@ -238,7 +324,9 @@ impl ZipCompressor {
 
         let options = make_options(&self.options, None);
         let writer = self.writer()?;
-        writer.start_file(arc_name, options)?;
+        writer
+            .start_file(arc_name, options)
+            .map_err(ZipCrawlError::from_zip)?;
         writer.write_all(data).map_err(|e| ZipCrawlError::IoError {
             path: arc_name.to_string(),
             source: e,
@@ -271,7 +359,9 @@ impl ZipCompressor {
 
         let options = make_options(&self.options, None);
         let writer = self.writer()?;
-        writer.start_file(arc_name, options)?;
+        writer
+            .start_file(arc_name, options)
+            .map_err(ZipCrawlError::from_zip)?;
 
         let mut limited = reader.by_ref().take(max_size);
         let count = io::copy(&mut limited, writer).map_err(|e| ZipCrawlError::IoError {
@@ -310,7 +400,9 @@ impl ZipCompressor {
         let max_size = self.options.max_file_size;
         let options = make_options(&self.options, None);
         let writer = self.writer()?;
-        writer.start_file(arc_name, options)?;
+        writer
+            .start_file(arc_name, options)
+            .map_err(ZipCrawlError::from_zip)?;
 
         let mut limited = reader.by_ref().take(max_size);
         let count = io::copy(&mut limited, writer).map_err(|e| ZipCrawlError::IoError {
@@ -381,7 +473,7 @@ impl ZipCompressor {
 
         let mut file = writer.finish().map_err(|e| {
             let _ = fs::remove_file(&self.temp_path);
-            ZipCrawlError::ZipError(e)
+            ZipCrawlError::from_zip(e)
         })?;
 
         file.flush().map_err(|e| {
@@ -445,7 +537,9 @@ impl ZipCompressor {
         self.validate_arc_name(arc_name)?;
         let options = make_options(&self.options, None);
         let writer = self.writer()?;
-        writer.add_directory(arc_name, options)?;
+        writer
+            .add_directory(arc_name, options)
+            .map_err(ZipCrawlError::from_zip)?;
         Ok(())
     }
 }
@@ -462,7 +556,7 @@ impl Drop for ZipCompressor {
 // ---- helper utilities ----
 
 fn make_options(options: &CompressOptions, mode: Option<u32>) -> SimpleFileOptions {
-    let mut opts = SimpleFileOptions::default().compression_method(options.method);
+    let mut opts = SimpleFileOptions::default().compression_method(options.method.to_zip());
 
     if let Some(level) = options.level {
         opts = opts.compression_level(Some(level));
@@ -550,10 +644,7 @@ mod tests {
         let zip_path = dest.path().join("out.zip");
         let big_data = vec![0u8; 100];
 
-        let options = CompressOptions {
-            max_file_size: 50,
-            ..Default::default()
-        };
+        let options = CompressOptions::new().with_max_file_size(50);
         let mut compressor = ZipCompressor::with_options(&zip_path, options).unwrap();
         let err = compressor
             .compress_reader_to_end(Cursor::new(big_data), "big.bin")

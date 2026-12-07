@@ -14,7 +14,7 @@ pub fn handle(
 ) -> Result<(), ZipCrawlError> {
     let re = Regex::new(pattern).map_err(|e| ZipCrawlError::InvalidRegex {
         regex: pattern.to_string(),
-        source: e,
+        source: Box::new(e),
     })?;
 
     let glob_matcher = glob_filter
@@ -25,7 +25,7 @@ pub fn handle(
         })
         .transpose()?;
 
-    let archive_path = manager.path_name.dimmed();
+    let archive_path = manager.path_name().dimmed();
     let entries = manager.entries()?;
 
     for entry in entries {

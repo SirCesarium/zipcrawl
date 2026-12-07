@@ -1,3 +1,7 @@
+//! Archive access, entry metadata, and guarded streaming reads.
+//!
+//! [`ZipManager`] owns the underlying archive and returns [`EntryReader`]
+//! handles for entry contents. Neither type exposes the `zip` crate.
 use crate::errors::ZipCrawlError;
 use core::fmt;
 use std::fs;
@@ -18,7 +22,10 @@ use serde_json::from_str as from_json;
 use toml::from_str as from_toml;
 
 /// Represents a single entry within a ZIP archive.
-#[derive(Clone)]
+///
+/// The type is `#[non_exhaustive]`, so construct it with [`ZipEntry::new`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ZipEntry {
     /// Full path name within the archive.
     pub name: String,
@@ -26,8 +33,81 @@ pub struct ZipEntry {
     pub is_dir: bool,
     /// Uncompressed size in bytes.
     pub size: u64,
-
+    /// CRC-32 checksum declared in the entry header.
     pub crc: u32,
+}
+
+impl ZipEntry {
+    /// Builds an entry from its metadata.
+    ///
+    /// # Example
+    /// ```
+    /// use zipcrawl::ZipEntry;
+    ///
+    /// let entry = ZipEntry::new("docs/readme.md", false, 42, 0xDEAD_BEEF);
+    /// assert_eq!(entry.name, "docs/readme.md");
+    /// ```
+    pub fn new(name: impl Into<String>, is_dir: bool, size: u64, crc: u32) -> Self {
+        Self {
+            name: name.into(),
+            is_dir,
+            size,
+            crc,
+        }
+    }
+}
+
+/// Reader for a single archive entry.
+///
+/// Returned by [`ZipManager::open_file`] and passed to the callback of
+/// [`ZipManager::stream_file`]. Implements [`Read`] and exposes the entry
+/// metadata without leaking the underlying `zip` type.
+#[allow(dead_code)] // Metadata accessors are part of the library API; the binary never reads them.
+pub struct EntryReader<'a, R: Read> {
+    inner: ZipFile<'a, R>,
+    name: String,
+    size: u64,
+    crc: u32,
+}
+
+#[allow(dead_code)] // Metadata accessors are part of the library API; the binary never reads them.
+impl<'a, R: Read> EntryReader<'a, R> {
+    fn new(file: ZipFile<'a, R>) -> Result<Self, ZipCrawlError> {
+        let name = file.name().map_err(ZipCrawlError::from_zip)?.into_owned();
+
+        let size = file.size();
+        let crc = file.crc32();
+
+        Ok(Self {
+            inner: file,
+            name,
+            size,
+            crc,
+        })
+    }
+
+    /// Returns the entry name decoded when the reader was opened.
+    ///
+    /// The name is resolved once, so this method cannot fail.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the uncompressed size in bytes declared in the entry header.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Returns the CRC-32 checksum declared in the entry header.
+    pub fn crc(&self) -> u32 {
+        self.crc
+    }
+}
+
+impl<R: Read> Read for EntryReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
 }
 
 /// Core manager for ZIP archive operations.
@@ -39,11 +119,15 @@ pub struct ZipEntry {
 /// and metadata extraction.
 pub struct ZipManager<R: Read + Seek = File> {
     archive: ZipArchive<R>,
-    /// The source path of the ZIP file on the system.
-    pub path_name: String,
+    path_name: String,
 }
 
 impl<R: Read + Seek> ZipManager<R> {
+    /// Returns the source path of the ZIP file, or `<stream>` for buffered input.
+    pub fn path_name(&self) -> &str {
+        &self.path_name
+    }
+
     /// Ratio at which a file is considered a potential Zip Bomb.
     const MAX_RATIO: u64 = 100;
     /// Maximum allowed uncompressed size (1GB) to prevent memory exhaustion.
@@ -67,13 +151,16 @@ impl<R: Read + Seek> ZipManager<R> {
         let len = self.archive.len();
         let mut entries = Vec::with_capacity(len);
         for i in 0..len {
-            let file = self.archive.by_index(i)?;
-            entries.push(ZipEntry {
-                name: file.name()?.to_string(),
-                is_dir: file.is_dir(),
-                size: file.size(),
-                crc: file.crc32(),
-            });
+            let file = self.archive.by_index(i).map_err(ZipCrawlError::from_zip)?;
+
+            let name = file.name().map_err(ZipCrawlError::from_zip)?.into_owned();
+
+            entries.push(ZipEntry::new(
+                name,
+                file.is_dir(),
+                file.size(),
+                file.crc32(),
+            ));
         }
         Ok(entries)
     }
@@ -83,7 +170,7 @@ impl<R: Read + Seek> ZipManager<R> {
     /// # Security
     /// - Performs path traversal checks (rejects `..` components).
     /// - Validates against Zip Bomb characteristics (abnormal compression ratios or excessive size).
-    pub fn open_file(&mut self, name: &str) -> Result<ZipFile<'_, R>, ZipCrawlError> {
+    pub fn open_file(&mut self, name: &str) -> Result<EntryReader<'_, R>, ZipCrawlError> {
         let file = self
             .archive
             .by_name(name)
@@ -110,13 +197,14 @@ impl<R: Read + Seek> ZipManager<R> {
             });
         }
 
-        Ok(file)
+        EntryReader::new(file)
     }
 
     /// Provides streaming access to a file's content via a closure.
     ///
     /// This is the preferred way to process large files as it avoids loading
-    /// the entire content into memory (Heap).
+    /// the entire content into memory (Heap). The callback receives an
+    /// [`EntryReader`] with the entry name, size, and CRC available.
     ///
     /// # Example
     /// ```no_run
@@ -135,7 +223,7 @@ impl<R: Read + Seek> ZipManager<R> {
     /// ```
     pub fn stream_file<F, T>(&mut self, name: &str, mut f: F) -> Result<T, ZipCrawlError>
     where
-        F: FnMut(&mut ZipFile<'_, R>) -> Result<T, ZipCrawlError>,
+        F: FnMut(&mut EntryReader<'_, R>) -> Result<T, ZipCrawlError>,
     {
         let mut file = self.open_file(name)?;
         f(&mut file)
@@ -265,7 +353,7 @@ impl ZipManager<File> {
             source: e,
         })?;
 
-        let archive = ZipArchive::new(file)?;
+        let archive = ZipArchive::new(file).map_err(ZipCrawlError::from_zip)?;
 
         Ok(Self {
             archive,
@@ -291,7 +379,7 @@ impl ZipManager<Cursor<Vec<u8>>> {
                 source: e,
             })?;
 
-        let archive = ZipArchive::new(Cursor::new(buffer))?;
+        let archive = ZipArchive::new(Cursor::new(buffer)).map_err(ZipCrawlError::from_zip)?;
 
         Ok(Self {
             archive,
@@ -501,11 +589,39 @@ value = 42"#,
     }
 
     #[test]
+    fn zip_entry_new_builds_entry() {
+        let entry = ZipEntry::new("dir/file.txt", false, 12, 42);
+        assert_eq!(entry.name, "dir/file.txt");
+        assert!(!entry.is_dir);
+        assert_eq!(entry.size, 12);
+        assert_eq!(entry.crc, 42);
+    }
+
+    #[test]
+    fn entry_reader_exposes_metadata() {
+        let (_d, path) = create_test_zip(&[("hello.txt", "Hello, World!")]);
+        let mut mgr = ZipManager::new(&path).unwrap();
+        let expected_crc = mgr.entries().unwrap()[0].crc;
+
+        mgr.stream_file("hello.txt", |reader| {
+            assert_eq!(reader.name(), "hello.txt");
+            assert_eq!(reader.size(), 13);
+            assert_eq!(reader.crc(), expected_crc);
+
+            let mut content = String::new();
+            reader.read_to_string(&mut content).unwrap();
+            assert_eq!(content, "Hello, World!");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn from_reader_reads_entry() {
         let bytes = make_zip_bytes(&[("hello.txt", "Hello from reader!")]);
         let mut reader = Cursor::new(bytes);
         let mut mgr = ZipManager::from_reader(&mut reader).unwrap();
-        assert_eq!(mgr.path_name, "<stream>");
+        assert_eq!(mgr.path_name(), "<stream>");
         let entries = mgr.entries().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "hello.txt");
@@ -527,6 +643,6 @@ value = 42"#,
     fn from_reader_invalid_zip_errors() {
         let mut reader = Cursor::new(b"not a zip file");
         let err = ZipManager::from_reader(&mut reader).unwrap_err();
-        assert!(matches!(err, ZipCrawlError::ZipError(_)));
+        assert!(matches!(err, ZipCrawlError::ZipError { .. }));
     }
 }

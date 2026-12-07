@@ -24,7 +24,7 @@ pub fn handle(
     let regex_matcher = if !use_glob {
         Some(Regex::new(query).map_err(|e| ZipCrawlError::InvalidRegex {
             regex: query.to_string(),
-            source: e,
+            source: Box::new(e),
         })?)
     } else {
         None
