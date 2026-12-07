@@ -259,6 +259,19 @@ fn execute_runs_command() {
 }
 
 #[test]
+fn execute_passes_version_flag_to_command() {
+    let (_dir, zip) = make_zip_file(&[("data.txt", "hello world")]);
+    let (ok, stdout, _) = exec_zip(&zip, &["x", "data.txt", "--", "echo", "-V"]);
+
+    assert!(ok, "stdout: {stdout}");
+    assert!(stdout.contains("-V"), "stdout: {stdout}");
+    assert!(
+        !stdout.contains(env!("CARGO_PKG_VERSION")),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn invalid_zip_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bad.zip");

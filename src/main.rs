@@ -39,7 +39,10 @@ fn main() -> Result<()> {
 
     let all_args: Vec<String> = args().collect();
 
-    if all_args.iter().any(|arg| arg == "-V" || arg == "--version") {
+    if all_args
+        .get(1)
+        .is_some_and(|arg| arg == "-V" || arg == "--version")
+    {
         print!("{}", Cli::command().render_version());
         return Ok(());
     }
