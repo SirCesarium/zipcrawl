@@ -811,9 +811,9 @@ dependencies = [
 
 [[package]]
 name = "minus"
-version = "5.8.0"
+version = "5.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b20be26a360f37e73a59ba17f4bee3ad24cd67417d82b9946acd58173a495bfe"
+checksum = "5c753f1cf5d05e329f5ad4e879d58501271e6b1f37e57d1bda96474fb77a4e26"
 dependencies = [
  "crossbeam-channel",
  "crossterm",
